@@ -4,7 +4,8 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
-#include <WiFiClient.h>
+#include <memory>
+#include "HttpTransport.h"
 
 // PrusaLinkStrategy — fetches job metadata, filament per-tool data, temps from
 // Prusa printers via /api/v1 (status, info, job endpoints). Integrates with
@@ -70,11 +71,14 @@ bool PrusaLinkStrategy::fetchStatus() {
     char url[URL_BUF];
     if (!buildUrl(url, sizeof(url), baseUrl, "/api/v1/status")) return false;
 
+    std::unique_ptr<NetworkClient> client =
+        makeHttpClient(url, ConfigurationManager::getInstance().isPrusaLinkCertCheckSkipped());
     HTTPClient http;
     http.useHTTP10(true);    // avoid Connection: keep-alive overhead
     http.setReuse(false);
     http.setTimeout(8000);
-    http.begin(url);
+    http.setConnectTimeout(static_cast<int32_t>(connectTimeoutFor(url, 5000)));
+    http.begin(*client, url);
     http.addHeader("X-Api-Key", apiKey);
 
     int code = http.GET();
@@ -128,11 +132,14 @@ void PrusaLinkStrategy::fetchInfo() {
     char url[URL_BUF];
     if (!buildUrl(url, sizeof(url), baseUrl, "/api/v1/info")) return;
 
+    std::unique_ptr<NetworkClient> client =
+        makeHttpClient(url, ConfigurationManager::getInstance().isPrusaLinkCertCheckSkipped());
     HTTPClient http;
     http.useHTTP10(true);
     http.setReuse(false);
     http.setTimeout(5000);
-    http.begin(url);
+    http.setConnectTimeout(static_cast<int32_t>(connectTimeoutFor(url, 5000)));
+    http.begin(*client, url);
     http.addHeader("X-Api-Key", apiKey);
 
     int code = http.GET();
@@ -171,11 +178,14 @@ bool PrusaLinkStrategy::fetchJob() {
     char url[URL_BUF];
     if (!buildUrl(url, sizeof(url), baseUrl, "/api/v1/job")) return false;
 
+    std::unique_ptr<NetworkClient> client =
+        makeHttpClient(url, ConfigurationManager::getInstance().isPrusaLinkCertCheckSkipped());
     HTTPClient http;
     http.useHTTP10(true);
     http.setReuse(false);
     http.setTimeout(8000);
-    http.begin(url);
+    http.setConnectTimeout(static_cast<int32_t>(connectTimeoutFor(url, 5000)));
+    http.begin(*client, url);
     http.addHeader("X-Api-Key", apiKey);
 
     int code = http.GET();
@@ -299,11 +309,14 @@ float PrusaLinkStrategy::fetchDeferredFilament(int expectedJobId) {
         char url[URL_BUF];
         snprintf(url, sizeof(url), "%s/api/v1/job/%d", baseUrl, expectedJobId);
 
+        std::unique_ptr<NetworkClient> client =
+            makeHttpClient(url, ConfigurationManager::getInstance().isPrusaLinkCertCheckSkipped());
         HTTPClient http;
         http.useHTTP10(true);
         http.setReuse(false);
         http.setTimeout(8000);
-        http.begin(url);
+        http.setConnectTimeout(static_cast<int32_t>(connectTimeoutFor(url, 5000)));
+        http.begin(*client, url);
         http.addHeader("X-Api-Key", apiKey);
 
         int code = http.GET();

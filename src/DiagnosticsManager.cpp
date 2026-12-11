@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <memory>
 #include <ArduinoJson.h>
 #include <esp_system.h>
 #include <esp_heap_caps.h>
@@ -17,6 +18,7 @@
 #include "TaskUtils.h"
 #include "WebServerManager.h"
 #include "SpoolmanHttp.h"
+#include "HttpTransport.h"
 
 // Serializes all outbound HTTP/TLS (created in main.cpp, shared with the web +
 // Spoolman + printer tasks). The network reachability checks below take it so a
@@ -452,10 +454,14 @@ void DiagnosticsManager::checkPrinter() {
                   "A Spoolman sync or printer poll held the connection; re-run the self-test.");
         return;
     }
-    HTTPClient http;
     char url[192];
     snprintf(url, sizeof(url), "%s%s", baseUrl, path);
-    http.begin(url);
+    const bool skipCert = (baseUrl == moonraker) ? cm.isMoonrakerCertCheckSkipped()
+                                                 : cm.isPrusaLinkCertCheckSkipped();
+    std::unique_ptr<NetworkClient> client = makeHttpClient(url, skipCert);
+    HTTPClient http;
+    http.begin(*client, url);
+    http.setConnectTimeout(static_cast<int32_t>(connectTimeoutFor(url, 5000)));
     http.setTimeout(3000);
     uint32_t t0 = millis();
     int code = http.GET();

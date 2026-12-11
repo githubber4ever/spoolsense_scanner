@@ -22,6 +22,7 @@ static const char* NVS_KEY_MQTT_PASS      = "mqtt_pass";
 static const char* NVS_KEY_MQTT_PREFIX    = "mqtt_prefix";
 static const char* NVS_KEY_SPOOLMAN_ON    = "spoolman_on";
 static const char* NVS_KEY_SPOOLMAN_URL   = "spoolman_url";
+static const char* NVS_KEY_SPOOLMAN_INSEC = "spoolman_insec";
 static const char* NVS_KEY_AUTO_MODE      = "auto_mode";
 static const char* NVS_KEY_LCD_ON         = "lcd_on";
 static const char* NVS_KEY_LED_ON         = "led_on";
@@ -29,8 +30,10 @@ static const char* NVS_KEY_KEYPAD_ON      = "keypad_on";
 static const char* NVS_KEY_TFT_ON         = "tft_on";
 static const char* NVS_KEY_TFT_DRIVER     = "tft_driver";
 static const char* NVS_KEY_MOONRAKER_URL  = "moonraker_url";
+static const char* NVS_KEY_MOONRAKER_INSEC = "moonraker_insec";
 static const char* NVS_KEY_PRUSALINK_ON   = "prusalink_on";
 static const char* NVS_KEY_PRUSALINK_URL  = "prusalink_url";
+static const char* NVS_KEY_PRUSALINK_INSEC = "prusalink_insec";
 static const char* NVS_KEY_PRUSALINK_KEY  = "prusalink_key";
 static const char* NVS_KEY_NFC_READER    = "nfc_reader";
 static const char* NVS_KEY_HOSTNAME      = "hostname";
@@ -434,6 +437,10 @@ bool ConfigurationManager::loadFromNVS() {
         prefs.getString(NVS_KEY_SPOOLMAN_URL, _spoolmanUrl, sizeof(_spoolmanUrl));
         anyOverride = true;
     }
+    if (prefs.isKey(NVS_KEY_SPOOLMAN_INSEC)) {
+        _spoolmanSkipCert = prefs.getBool(NVS_KEY_SPOOLMAN_INSEC, false);
+        anyOverride = true;
+    }
     if (prefs.isKey(NVS_KEY_AUTO_MODE)) {
         _automationMode = prefs.getUChar(NVS_KEY_AUTO_MODE, _automationMode);
         anyOverride = true;
@@ -444,6 +451,10 @@ bool ConfigurationManager::loadFromNVS() {
     }
     if (prefs.isKey(NVS_KEY_PRUSALINK_URL)) {
         prefs.getString(NVS_KEY_PRUSALINK_URL, _prusaLinkUrl, sizeof(_prusaLinkUrl));
+        anyOverride = true;
+    }
+    if (prefs.isKey(NVS_KEY_PRUSALINK_INSEC)) {
+        _prusaLinkSkipCert = prefs.getBool(NVS_KEY_PRUSALINK_INSEC, false);
         anyOverride = true;
     }
     if (prefs.isKey(NVS_KEY_PRUSALINK_KEY)) {
@@ -460,6 +471,10 @@ bool ConfigurationManager::loadFromNVS() {
     }
     if (prefs.isKey(NVS_KEY_MOONRAKER_URL)) {
         prefs.getString(NVS_KEY_MOONRAKER_URL, _moonrakerUrl, sizeof(_moonrakerUrl));
+        anyOverride = true;
+    }
+    if (prefs.isKey(NVS_KEY_MOONRAKER_INSEC)) {
+        _moonrakerSkipCert = prefs.getBool(NVS_KEY_MOONRAKER_INSEC, false);
         anyOverride = true;
     }
     if (prefs.isKey(NVS_KEY_KEYPAD_ON)) {
@@ -553,6 +568,10 @@ const char* ConfigurationManager::getSpoolmanURL() const {
     return _spoolmanUrl;
 }
 
+bool ConfigurationManager::isSpoolmanCertCheckSkipped() const {
+    return _spoolmanSkipCert;
+}
+
 bool ConfigurationManager::isSpoolmanEnabled() const {
     return _spoolmanEnabled;
 }
@@ -597,6 +616,10 @@ const char* ConfigurationManager::getPrusaLinkURL() const {
     return _prusaLinkUrl;
 }
 
+bool ConfigurationManager::isPrusaLinkCertCheckSkipped() const {
+    return _prusaLinkSkipCert;
+}
+
 const char* ConfigurationManager::getPrusaLinkAPIKey() const {
     return _prusaLinkApiKey;
 }
@@ -623,6 +646,10 @@ const char* ConfigurationManager::getTftDriver() const {
 
 const char* ConfigurationManager::getMoonrakerURL() const {
     return _moonrakerUrl;
+}
+
+bool ConfigurationManager::isMoonrakerCertCheckSkipped() const {
+    return _moonrakerSkipCert;
 }
 
 const char* ConfigurationManager::getNfcReader() const {
@@ -682,9 +709,11 @@ void ConfigurationManager::getCurrentConfig(ConfigUpdate& out) const {
     strncpy(out.mqtt_pass, _haMqttPass, sizeof(out.mqtt_pass) - 1);
     out.spoolman_on = _spoolmanEnabled ? 1 : 0;
     strncpy(out.spoolman_url, _spoolmanUrl, sizeof(out.spoolman_url) - 1);
+    out.spoolman_skip_cert = _spoolmanSkipCert ? 1 : 0;
     out.auto_mode = _automationMode;
     out.prusalink_on = _prusaLinkEnabled ? 1 : 0;
     strncpy(out.prusalink_url, _prusaLinkUrl, sizeof(out.prusalink_url) - 1);
+    out.prusalink_skip_cert = _prusaLinkSkipCert ? 1 : 0;
     strncpy(out.prusalink_api_key, _prusaLinkApiKey, sizeof(out.prusalink_api_key) - 1);
     out.lcd_enabled = _lcdEnabled ? 1 : 0;
     out.led_enabled = _ledEnabled ? 1 : 0;
@@ -692,6 +721,7 @@ void ConfigurationManager::getCurrentConfig(ConfigUpdate& out) const {
     out.tft_enabled = _tftEnabled ? 1 : 0;
     strncpy(out.tft_driver, _tftDriver, sizeof(out.tft_driver) - 1);
     strncpy(out.moonraker_url, _moonrakerUrl, sizeof(out.moonraker_url) - 1);
+    out.moonraker_skip_cert = _moonrakerSkipCert ? 1 : 0;
     strncpy(out.nfc_reader, _nfcReader, sizeof(out.nfc_reader) - 1);
     strncpy(out.hostname, _hostname, sizeof(out.hostname) - 1);
     out.low_spool_threshold_g = _lowSpoolThreshold;
@@ -727,6 +757,7 @@ bool ConfigurationManager::saveToNVS(const ConfigUpdate& update) {
     }
     prefs.putBool(NVS_KEY_SPOOLMAN_ON, update.spoolman_on != 0);
     prefs.putString(NVS_KEY_SPOOLMAN_URL, update.spoolman_url);
+    prefs.putBool(NVS_KEY_SPOOLMAN_INSEC, update.spoolman_skip_cert != 0);
     prefs.putUChar(NVS_KEY_AUTO_MODE, update.auto_mode);
     prefs.putUChar(NVS_KEY_LCD_ON, update.lcd_enabled);
     prefs.putUChar(NVS_KEY_LED_ON, update.led_enabled);
@@ -742,8 +773,10 @@ bool ConfigurationManager::saveToNVS(const ConfigUpdate& update) {
 #endif
     prefs.putString(NVS_KEY_TFT_DRIVER, update.tft_driver);
     prefs.putString(NVS_KEY_MOONRAKER_URL, update.moonraker_url);
+    prefs.putBool(NVS_KEY_MOONRAKER_INSEC, update.moonraker_skip_cert != 0);
     prefs.putBool(NVS_KEY_PRUSALINK_ON, update.prusalink_on != 0);
     prefs.putString(NVS_KEY_PRUSALINK_URL, update.prusalink_url);
+    prefs.putBool(NVS_KEY_PRUSALINK_INSEC, update.prusalink_skip_cert != 0);
     // Skip empty API key for same reason as passwords
     if (update.prusalink_api_key[0] != '\0') {
         prefs.putString(NVS_KEY_PRUSALINK_KEY, update.prusalink_api_key);

@@ -31,6 +31,7 @@ struct ConfigUpdate {
     char mqtt_pass[64];
     uint8_t spoolman_on;
     char spoolman_url[128];
+    uint8_t spoolman_skip_cert;   // https only: accept any server certificate (self-signed)
     uint8_t auto_mode;
     uint8_t lcd_enabled;
     uint8_t led_enabled;
@@ -39,9 +40,11 @@ struct ConfigUpdate {
     char tft_driver[8];   // "st7789", "gc9a01", "ili9341", "ili9488", or "st7796"
     // Klipper / Moonraker
     char moonraker_url[128];
+    uint8_t moonraker_skip_cert;  // https only: accept any server certificate
     // PrusaLink integration
     uint8_t prusalink_on;
     char prusalink_url[128];
+    uint8_t prusalink_skip_cert;  // https only: accept any server certificate
     char prusalink_api_key[64];
     // NFC reader selection
     char nfc_reader[8];  // "pn5180", "pn532", or "rc522" (no ISO15693/OpenPrintTag)
@@ -68,6 +71,10 @@ public:
     const char* getWiFiSSID() const;
     const char* getWiFiPassword() const;
     const char* getSpoolmanURL() const;
+    // *CertCheckSkipped(), one per service, for https:// URLs: true accepts any
+    // server certificate (self-signed LAN servers); false verifies against the
+    // pinned roots.
+    bool isSpoolmanCertCheckSkipped() const;
     bool isSpoolmanEnabled() const;
     uint32_t getPollIntervalMs() const;
     uint32_t getLcdTimeoutMs() const;
@@ -82,10 +89,12 @@ public:
 
     // Klipper / Moonraker
     const char* getMoonrakerURL() const;
+    bool isMoonrakerCertCheckSkipped() const;
 
     // PrusaLink configuration
     bool isPrusaLinkEnabled() const;
     const char* getPrusaLinkURL() const;
+    bool isPrusaLinkCertCheckSkipped() const;
     const char* getPrusaLinkAPIKey() const;
 
     // NFC reader selection (NVS, default "pn5180")
@@ -140,6 +149,7 @@ private:
     char _ssid[64];
     char _wifiPass[64];
     char _spoolmanUrl[128];
+    bool _spoolmanSkipCert = false;
     bool _spoolmanEnabled;
     uint32_t _pollIntervalMs;
     uint32_t _lcdTimeoutMs;
@@ -154,10 +164,12 @@ private:
 
     // Klipper / Moonraker
     char _moonrakerUrl[128] = {0};
+    bool _moonrakerSkipCert = false;
 
     // PrusaLink config
     bool _prusaLinkEnabled = false;
     char _prusaLinkUrl[128] = {0};
+    bool _prusaLinkSkipCert = false;
     char _prusaLinkApiKey[64] = {0};
 
     // NFC reader selection

@@ -1015,13 +1015,16 @@ void WebServerManager::handleApiGetConfig() {
     doc["mqtt_pass_set"] = (cfg.mqtt_pass[0] != '\0');
     doc["spoolman_on"] = cfg.spoolman_on;
     doc["spoolman_url"] = cfg.spoolman_url;
+    doc["spoolman_skip_cert"] = cfg.spoolman_skip_cert;
     doc["auto_mode"] = cfg.auto_mode;
     doc["lcd_enabled"] = cfg.lcd_enabled;
     doc["led_enabled"] = cfg.led_enabled;
     doc["keypad_enabled"] = cfg.keypad_enabled;
     doc["moonraker_url"] = cfg.moonraker_url;
+    doc["moonraker_skip_cert"] = cfg.moonraker_skip_cert;
     doc["prusalink_on"] = cfg.prusalink_on;
     doc["prusalink_url"] = cfg.prusalink_url;
+    doc["prusalink_skip_cert"] = cfg.prusalink_skip_cert;
     doc["prusalink_key_set"] = (cfg.prusalink_api_key[0] != '\0');
     doc["nfc_reader"] = cfg.nfc_reader;
     doc["hostname"] = cfg.hostname;
@@ -1085,6 +1088,7 @@ void WebServerManager::handleApiPostConfig() {
     strncpy(update.mqtt_pass, doc["mqtt_pass"] | "", sizeof(update.mqtt_pass) - 1);
     update.spoolman_on = doc["spoolman_on"] | (uint8_t)0;
     strncpy(update.spoolman_url, doc["spoolman_url"] | "", sizeof(update.spoolman_url) - 1);
+    update.spoolman_skip_cert = doc["spoolman_skip_cert"] | (uint8_t)0;
     update.auto_mode = doc["auto_mode"] | (uint8_t)0;
     update.lcd_enabled = doc["lcd_enabled"] | (uint8_t)0;
     update.led_enabled = doc["led_enabled"] | (uint8_t)0;
@@ -1102,8 +1106,10 @@ void WebServerManager::handleApiPostConfig() {
         update.lcd_enabled = 0;
     }
     strncpy(update.moonraker_url, doc["moonraker_url"] | "", sizeof(update.moonraker_url) - 1);
+    update.moonraker_skip_cert = doc["moonraker_skip_cert"] | (uint8_t)0;
     update.prusalink_on = doc["prusalink_on"] | (uint8_t)0;
     strncpy(update.prusalink_url, doc["prusalink_url"] | "", sizeof(update.prusalink_url) - 1);
+    update.prusalink_skip_cert = doc["prusalink_skip_cert"] | (uint8_t)0;
     strncpy(update.prusalink_api_key, doc["prusalink_api_key"] | "", sizeof(update.prusalink_api_key) - 1);
     const char* nfcVal = doc["nfc_reader"] | "pn5180";
     if (strcmp(nfcVal, "pn532") != 0 && strcmp(nfcVal, "rc522") != 0) {

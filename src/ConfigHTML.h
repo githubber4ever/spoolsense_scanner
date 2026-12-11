@@ -146,6 +146,16 @@ const char CONFIG_HTML[] PROGMEM = R"rawliteral(
             <div class="field" id="spoolman_url_field">
               <label for="spoolman_url">Spoolman URL</label>
               <input id="spoolman_url" type="text" placeholder="http://spoolman.local:7912" />
+              <div class="toggle-row" style="margin-top:10px">
+                <div>
+                  <span id="spoolman_skip_cert_label" class="toggle-label">Accept self-signed certificate</span>
+                  <div style="font-size:11px;color:#71717A;margin-top:4px">For https:// URLs only. Skips the server certificate check, e.g. for a LAN server with its own certificate.</div>
+                </div>
+                <label class="toggle-switch">
+                  <input type="checkbox" id="spoolman_skip_cert" aria-labelledby="spoolman_skip_cert_label" />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
             </div>
           </section>
 
@@ -155,6 +165,16 @@ const char CONFIG_HTML[] PROGMEM = R"rawliteral(
             <div class="field">
               <label for="moonraker_url">Moonraker URL</label>
               <input id="moonraker_url" type="text" maxlength="127" placeholder="http://printer.local:7125" />
+            </div>
+            <div class="toggle-row" style="margin-top:10px">
+              <div>
+                <span id="moonraker_skip_cert_label" class="toggle-label">Accept self-signed certificate</span>
+                <div style="font-size:11px;color:#71717A;margin-top:4px">For https:// URLs only. Skips the server certificate check.</div>
+              </div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="moonraker_skip_cert" aria-labelledby="moonraker_skip_cert_label" />
+                <span class="toggle-track"></span>
+              </label>
             </div>
           </section>
 
@@ -211,6 +231,16 @@ const char CONFIG_HTML[] PROGMEM = R"rawliteral(
               <div class="field">
                 <label for="prusalink_url">PrusaLink URL</label>
                 <input id="prusalink_url" type="text" placeholder="http://192.168.1.100" />
+              </div>
+              <div class="toggle-row" style="margin:-4px 0 14px">
+                <div>
+                  <span id="prusalink_skip_cert_label" class="toggle-label">Accept self-signed certificate</span>
+                  <div style="font-size:11px;color:#71717A;margin-top:4px">For https:// URLs only. Skips the server certificate check.</div>
+                </div>
+                <label class="toggle-switch">
+                  <input type="checkbox" id="prusalink_skip_cert" aria-labelledby="prusalink_skip_cert_label" />
+                  <span class="toggle-track"></span>
+                </label>
               </div>
               <div class="field">
                 <label for="prusalink_api_key">API Key</label>
@@ -357,10 +387,12 @@ const char CONFIG_HTML[] PROGMEM = R"rawliteral(
       maybeSetValue('mqtt_port', cfg.mqtt_port);
       maybeSetValue('mqtt_user', cfg.mqtt_user);
       maybeSetValue('spoolman_url', cfg.spoolman_url);
+      document.getElementById('spoolman_skip_cert').checked = !!cfg.spoolman_skip_cert;
       maybeSetValue('auto_mode', cfg.auto_mode);
       document.getElementById('spoolman_on').checked = !!cfg.spoolman_on;
       document.getElementById('prusalink_on').checked = !!cfg.prusalink_on;
       maybeSetValue('prusalink_url', cfg.prusalink_url);
+      document.getElementById('prusalink_skip_cert').checked = !!cfg.prusalink_skip_cert;
       if (cfg.prusalink_key_set) document.getElementById('prusalink_api_key').placeholder = '(set) Leave blank to keep';
       document.getElementById('prusalink_fields').style.display = cfg.prusalink_on ? '' : 'none';
       document.getElementById('lcd_enabled').checked = !!cfg.lcd_enabled;
@@ -385,6 +417,7 @@ const char CONFIG_HTML[] PROGMEM = R"rawliteral(
       document.getElementById('bambu_dashboard').checked = !!cfg.bambu_dashboard;
       document.getElementById('wifi_keep_awake').checked = !!cfg.wifi_keep_awake;
       maybeSetValue('moonraker_url', cfg.moonraker_url);
+      document.getElementById('moonraker_skip_cert').checked = !!cfg.moonraker_skip_cert;
       // Snapmaker U1 integration
       document.getElementById('u1_enabled').checked = !!cfg.u1_enabled;
       if (cfg.u1_channel !== undefined) document.getElementById('u1_channel').value = cfg.u1_channel;
@@ -459,6 +492,7 @@ const char CONFIG_HTML[] PROGMEM = R"rawliteral(
         mqtt_pass: document.getElementById('mqtt_pass').value,
         spoolman_on: document.getElementById('spoolman_on').checked ? 1 : 0,
         spoolman_url: document.getElementById('spoolman_url').value.trim(),
+        spoolman_skip_cert: document.getElementById('spoolman_skip_cert').checked ? 1 : 0,
         auto_mode: parseInt(document.getElementById('auto_mode').value) || 0,
         lcd_enabled: document.getElementById('lcd_enabled').checked ? 1 : 0,
         led_enabled: document.getElementById('led_enabled').checked ? 1 : 0,
@@ -474,8 +508,10 @@ const char CONFIG_HTML[] PROGMEM = R"rawliteral(
         tft_driver: document.getElementById('tft_driver').value,
         nfc_reader: document.getElementById('nfc_reader').value,
         moonraker_url: document.getElementById('moonraker_url').value.trim(),
+        moonraker_skip_cert: document.getElementById('moonraker_skip_cert').checked ? 1 : 0,
         prusalink_on: document.getElementById('prusalink_on').checked ? 1 : 0,
         prusalink_url: document.getElementById('prusalink_url').value.trim(),
+        prusalink_skip_cert: document.getElementById('prusalink_skip_cert').checked ? 1 : 0,
         prusalink_api_key: document.getElementById('prusalink_api_key').value,
         bambu_dashboard: document.getElementById('bambu_dashboard').checked ? 1 : 0,
         wifi_keep_awake: document.getElementById('wifi_keep_awake').checked ? 1 : 0,

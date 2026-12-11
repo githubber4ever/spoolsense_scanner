@@ -13,6 +13,8 @@
   #include <Arduino.h>
   #include <WiFi.h>
   #include <HTTPClient.h>
+  #include <memory>
+  #include "HttpTransport.h"
   #include <ArduinoJson.h>
   #include <freertos/FreeRTOS.h>
   #include <freertos/semphr.h>
@@ -291,11 +293,12 @@ int postFilamentDetectSet(uint8_t channel, const U1FilamentInfo& info) {
     char url[192];
     snprintf(url, sizeof(url), "%s/printer/filament_detect/set", moonrakerUrl);
 
-    WiFiClient client;
+    std::unique_ptr<NetworkClient> client =
+        makeHttpClient(url, ConfigurationManager::getInstance().isMoonrakerCertCheckSkipped());
     HTTPClient http;
-    http.setConnectTimeout(1000);
+    http.setConnectTimeout(static_cast<int32_t>(connectTimeoutFor(url, 1000)));
     http.setTimeout(2000);
-    http.begin(client, url);
+    http.begin(*client, url);
     http.addHeader("Content-Type", "application/json");
     int code = http.POST(payload);
     http.end();
@@ -412,11 +415,12 @@ bool U1Manager::queryLaneSensors(bool loaded[4]) {
              "&filament_motion_sensor%%20e3_filament",
              moonrakerUrl);
 
-    WiFiClient client;
+    std::unique_ptr<NetworkClient> client =
+        makeHttpClient(url, ConfigurationManager::getInstance().isMoonrakerCertCheckSkipped());
     HTTPClient http;
-    http.setConnectTimeout(800);
+    http.setConnectTimeout(static_cast<int32_t>(connectTimeoutFor(url, 800)));
     http.setTimeout(1500);
-    http.begin(client, url);
+    http.begin(*client, url);
     int code = http.GET();
     String resp = (code == 200) ? http.getString() : String();
     http.end();

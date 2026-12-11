@@ -13,7 +13,7 @@ SpoolmanHttp& SpoolmanHttp::instance() {
 // to either (config saved from the web UI) starts a fresh connection.
 bool SpoolmanHttp::ensureClient(const char* url) {
     const bool tls = isHttpsUrl(url);
-    const bool skipCert = false;
+    const bool skipCert = ConfigurationManager::getInstance().isSpoolmanCertCheckSkipped();
     if (client_ && tls == clientIsTls_ && skipCert == clientSkipsCert_) return true;
     close();
     // http_ still points at the old client until the next begin(), which

@@ -19,6 +19,8 @@
   #include <Arduino.h>
   #include <WiFi.h>
   #include <HTTPClient.h>
+  #include <memory>
+  #include "HttpTransport.h"
   #include <Preferences.h>
   #include "U1Manager.h"
   extern LEDManager ledManager;
@@ -1503,11 +1505,12 @@ bool ApplicationManager::sendAssignSpool(const char* toolNumber) {
     char postBody[96];
     snprintf(postBody, sizeof(postBody), "{\"script\":\"%s\"}", gcode);
 
-    WiFiClient client;
+    std::unique_ptr<NetworkClient> client =
+        makeHttpClient(url, ConfigurationManager::getInstance().isMoonrakerCertCheckSkipped());
     HTTPClient http;
-    http.setConnectTimeout(1000);  // 1s timeout: WiFi may be degraded
+    http.setConnectTimeout(static_cast<int32_t>(connectTimeoutFor(url, 1000)));  // 1s timeout: WiFi may be degraded
     http.setTimeout(2000);          // 2s response timeout
-    http.begin(client, url);
+    http.begin(*client, url);
     http.addHeader("Content-Type", "application/json");
     int code = http.POST(postBody);
     http.end();
