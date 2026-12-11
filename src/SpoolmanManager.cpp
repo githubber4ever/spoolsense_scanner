@@ -3,11 +3,9 @@
 #include "ConfigurationManager.h"
 #include "ApplicationManager.h"
 #include "MemoryDiagnostics.h"
-#include <HTTPClient.h>
-#include <WiFiClient.h>
+#include "SpoolmanHttp.h"
+#include "SpoolmanResponseParsers.h"
 #include <ArduinoJson.h>
-#include <json.hpp>
-#include "JsonPullHelpers.h"
 
 #include <Arduino.h>
 #ifndef NATIVE_TEST
@@ -22,396 +20,69 @@
 #include "LogBuffer.h"
 #include "WebServerManager.h"
 
-using namespace io;
-using namespace json;
-
-static bool readIntValue(json_reader& reader, int& outValue) {
-    if (reader.node_type() != json_node_type::value) {
-        return false;
-    }
-    if (reader.value_type() == json_value_type::integer) {
-        outValue = static_cast<int>(reader.value_int());
-        return true;
-    }
-    if (reader.value_type() == json_value_type::real) {
-        outValue = static_cast<int>(reader.value_real());
-        return true;
-    }
-    return false;
-}
-
-static bool readFloatValue(json_reader& reader, float& outValue) {
-    if (reader.node_type() != json_node_type::value) {
-        return false;
-    }
-    if (reader.value_type() == json_value_type::integer) {
-        outValue = static_cast<float>(reader.value_int());
-        return true;
-    }
-    if (reader.value_type() == json_value_type::real) {
-        outValue = static_cast<float>(reader.value_real());
-        return true;
-    }
-    return false;
-}
-
-
-static bool readStringValue(json_reader& reader, char* out, size_t outSize) {
-    if (out == nullptr || outSize == 0) {
-        return false;
-    }
-    out[0] = '\0';
-    json_node_type node = reader.node_type();
-    if (node != json_node_type::value &&
-        node != json_node_type::value_part &&
-        node != json_node_type::end_value_part) {
-        return false;
-    }
-
-    size_t written = 0;
-    auto append = [&]() {
-        const char* v = reader.value();
-        if (v == nullptr) return;
-        while (*v != '\0' && written + 1 < outSize) {
-            out[written++] = *v++;
-        }
-        out[written] = '\0';
-    };
-
-    append();
-    if (node == json_node_type::value_part) {
-        while (reader.read()) {
-            json_node_type next = reader.node_type();
-            if (next != json_node_type::value_part &&
-                next != json_node_type::end_value_part) {
-                return written > 0;
-            }
-            append();
-            if (next == json_node_type::end_value_part) {
-                break;
-            }
-        }
-    }
-    return written > 0;
-}
-
-static bool parseIdFromObject(const char* jsonText, int& outId) {
-    outId = -1;
-    const_buffer_stream stm((const uint8_t*)jsonText, strlen(jsonText));
-    json_reader reader(stm);
-    while (reader.read()) {
-        if (reader.node_type() != json_node_type::field) continue;
-        if (strcmp(reader.value(), "id") != 0) continue;
-        if (reader.read() && readIntValue(reader, outId)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool parseFirstArrayItemId(const char* jsonText, int& outId) {
-    outId = -1;
-    const_buffer_stream stm((const uint8_t*)jsonText, strlen(jsonText));
-    json_reader reader(stm);
-
-    while (reader.read()) {
-        if (reader.node_type() != json_node_type::object) continue;
-        const unsigned objectDepth = reader.depth();
-        while (reader.read()) {
-            if (reader.node_type() == json_node_type::end_object && reader.depth() == objectDepth) {
-                break;
-            }
-            if (reader.node_type() != json_node_type::field) continue;
-            if (strcmp(reader.value(), "id") != 0) continue;
-            if (reader.read() && readIntValue(reader, outId)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-
 // --- File-local HTTP helpers ---
-// Persistent client + http objects — reuse TCP connection across requests.
-// All Spoolman calls are serialized by httpMutex_ so no concurrent access.
-// begin() internally calls end() + resets headers. setReuse(true) keeps TCP alive.
-static WiFiClient spoolmanClient;
-static HTTPClient spoolmanHttp;
+// Every Spoolman call goes through the one shared, kept-alive connection.
+// All Spoolman calls are serialized by httpMutex_, which SpoolmanHttp requires.
 
 static int httpGet(const char* path, String& response) {
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
-    char url[256];
-    snprintf(url, sizeof(url), "%s%s", baseUrl, path);
-    spoolmanHttp.begin(spoolmanClient, url);
-    spoolmanHttp.setReuse(false);
-    int code = spoolmanHttp.GET();
-    if (code > 0) {
-        response = spoolmanHttp.getString();
-    }
-    spoolmanHttp.end();
-    return code;
+    return SpoolmanHttp::instance().get(path, response);
 }
 
 static int httpPost(const char* path, const char* body, String& response) {
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
-    char url[256];
-    snprintf(url, sizeof(url), "%s%s", baseUrl, path);
-    spoolmanHttp.begin(spoolmanClient, url);
-    spoolmanHttp.setReuse(false);
-    spoolmanHttp.addHeader("Content-Type", "application/json");
-    int code = spoolmanHttp.POST(body);
-    if (code > 0) {
-        response = spoolmanHttp.getString();
-    }
-    spoolmanHttp.end();
-    return code;
+    return SpoolmanHttp::instance().post(path, body, response);
 }
 
 static int httpPatch(const char* path, const char* body, String& response) {
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
-    char url[256];
-    snprintf(url, sizeof(url), "%s%s", baseUrl, path);
-    spoolmanHttp.begin(spoolmanClient, url);
-    spoolmanHttp.setReuse(false);
-    spoolmanHttp.addHeader("Content-Type", "application/json");
-    int code = spoolmanHttp.PATCH(body);
-    if (code > 0) {
-        response = spoolmanHttp.getString();
-    }
-    spoolmanHttp.end();
-    return code;
+    return SpoolmanHttp::instance().patch(path, body, response);
 }
 
-// Streaming spool search by nfc_id over the given path (which may carry a
-// query, e.g. "?filament.id=N"). Pull-parses the HTTP stream with constant
-// memory — replaces an ArduinoJson filter parse whose filtered document still
-// grew with spool count. Archived spools are skipped and the highest matching
-// id wins, matching the filter version. Returns id >= 0 match, -1 not found,
-// -2 transport/parse failure — callers must NOT create on -2.
+static bool parseIdFromObject(const char* jsonText, int& outId) {
+    return spoolman_parse::parseCreatedId(jsonText, outId);
+}
+
+// Spool search by nfc_id over the given path (which may carry a query, e.g.
+// "?filament.id=N"), streamed with constant memory. Archived spools are
+// skipped and the highest matching id wins. Returns id >= 0 match, -1 not
+// found, -2 transport/parse failure — callers must NOT create on -2.
 static int streamFindSpoolByNfcId(const char* path, const char* uuid) {
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
-    char url[256];
-    snprintf(url, sizeof(url), "%s%s", baseUrl, path);
-
-    WiFiClient streamClient;
-    HTTPClient streamHttp;
-    streamHttp.useHTTP10(true);
-    streamHttp.begin(streamClient, url);
-    streamHttp.setTimeout(10000);
-    int code = streamHttp.GET();
-    if (code != 200) {
-        Serial.printf("SpoolmanManager: streamFind HTTP %d for %s\n", code, path);
-        streamHttp.end();
-        return -2;
-    }
-
-    HttpClientStream stm(*streamHttp.getStreamPtr());
-    json_reader reader(stm);
-
-    // nfc_id is stored double-quoted in Spoolman: "\"UUID\"" — compare both forms
-    char quotedUuid[130];
-    snprintf(quotedUuid, sizeof(quotedUuid), "\"%s\"", uuid);
-
-    int bestMatchId = -1;
-    bool sawAnyNode = false;
-    bool parseError = false;
-    bool docComplete = false;  // saw the outer array close — reader stops silently on malformed JSON
-    bool inElement = false;
-    int nestLevel = 0;   // containers nested INSIDE the current element
-    bool inExtra = false;  // directly inside the element's top-level "extra" object
-    int curId = -1;
-    bool curArchived = false;
-    char curNfcId[130];
-    curNfcId[0] = '\0';
-
-    while (reader.read()) {
-        sawAnyNode = true;
-        json_node_type nt = reader.node_type();
-        if (nt == json_node_type::error) { parseError = true; break; }
-
-        if (!inElement) {
-            if (nt == json_node_type::object) {
-                inElement = true;
-                nestLevel = 0;
-                inExtra = false;
-                curId = -1;
-                curArchived = false;
-                curNfcId[0] = '\0';
-            } else if (nt == json_node_type::end_array) {
-                docComplete = true;
-            }
-            continue;
-        }
-
-        if (nt == json_node_type::object || nt == json_node_type::array) {
-            nestLevel++;
-            continue;
-        }
-        if (nt == json_node_type::end_object || nt == json_node_type::end_array) {
-            if (nestLevel > 0) {
-                nestLevel--;
-                if (nestLevel == 0) inExtra = false;
-                continue;
-            }
-            // Element complete — evaluate
-            if (!curArchived && curId >= 0 &&
-                (strcasecmp(curNfcId, uuid) == 0 || strcasecmp(curNfcId, quotedUuid) == 0)) {
-                if (curId > bestMatchId) bestMatchId = curId;
-            }
-            inElement = false;
-            continue;
-        }
-
-        if (nt == json_node_type::field) {
-            char fieldName[16];
-            const char* fv = reader.value();
-            strncpy(fieldName, fv ? fv : "", sizeof(fieldName) - 1);
-            fieldName[sizeof(fieldName) - 1] = '\0';
-            bool topLevelField = (nestLevel == 0);
-            bool fieldInExtra = (nestLevel == 1) && inExtra;
-            if (!reader.read()) break;
-            json_node_type vt = reader.node_type();
-            if (vt == json_node_type::error) { parseError = true; break; }
-            if (vt == json_node_type::object || vt == json_node_type::array) {
-                // Field value is a container — count it so its closing brace
-                // decrements instead of ending the element
-                if (topLevelField && vt == json_node_type::object &&
-                    strcmp(fieldName, "extra") == 0) {
-                    inExtra = true;
-                }
-                nestLevel++;
-                continue;
-            }
-            if (topLevelField) {
-                if (strcmp(fieldName, "id") == 0) {
-                    readIntValue(reader, curId);
-                } else if (strcmp(fieldName, "archived") == 0) {
-                    curArchived = (reader.value_type() == json_value_type::boolean) &&
-                                  reader.value_bool();
-                }
-            } else if (fieldInExtra && strcmp(fieldName, "nfc_id") == 0) {
-                readStringValue(reader, curNfcId, sizeof(curNfcId));
-            }
-        }
-    }
-    bool truncated = (reader.error() != json_error::none);
-    streamHttp.end();
+    auto& http = SpoolmanHttp::instance();
+    int code = http.openStream(path);
+    int id = (code == 200) ? spoolman_parse::findSpoolIdByNfcId(http.body(), uuid)
+                           : spoolman_parse::kFailed;
+    http.closeStream();
 
     // Parse errors and truncated streams must not read as "not found" — the
     // consumers create on not-found, and creating on a failed lookup mints
     // duplicate spools (#218 family)
-    if (parseError || !sawAnyNode || truncated || !docComplete) {
+    if (code != 200) {
+        Serial.printf("SpoolmanManager: streamFind HTTP %d for %s\n", code, path);
+    } else if (id == spoolman_parse::kFailed) {
         Serial.printf("SpoolmanManager: streamFind parse/transport failure for %s\n", path);
-        return -2;
+    } else if (id >= 0) {
+        Serial.printf("SpoolmanManager: streamFind matched uuid=%s to spool id=%d\n", uuid, id);
     }
-
-    if (bestMatchId >= 0) {
-        Serial.printf("SpoolmanManager: streamFind matched uuid=%s to spool id=%d\n", uuid, bestMatchId);
-    }
-    return bestMatchId >= 0 ? bestMatchId : -1;
+    return id;
 }
 
-// Streaming vendor search by exact name (case-insensitive) over /api/v1/vendor.
-// The list is fetched unfiltered — Spoolman's ?name= filter does substring
+// Vendor search by exact name (case-insensitive) over /api/v1/vendor. The
+// list is fetched unfiltered — Spoolman's ?name= filter does substring
 // matching, so the exact match happens client-side either way, and streaming
 // makes the list size irrelevant. On match, the vendor's canonical name is
 // copied to outName when provided. Returns id >= 0 match, -1 not found,
 // -2 transport/parse failure — callers must NOT create on -2.
 static int streamFindVendorByName(const char* targetName, char* outName = nullptr,
                                   size_t outNameSize = 0) {
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
-    char url[256];
-    snprintf(url, sizeof(url), "%s/api/v1/vendor", baseUrl);
+    auto& http = SpoolmanHttp::instance();
+    int code = http.openStream("/api/v1/vendor");
+    int id = (code == 200)
+        ? spoolman_parse::findVendorIdByName(http.body(), targetName, outName, outNameSize)
+        : spoolman_parse::kFailed;
+    http.closeStream();
 
-    WiFiClient streamClient;
-    HTTPClient streamHttp;
-    streamHttp.useHTTP10(true);
-    streamHttp.begin(streamClient, url);
-    streamHttp.setTimeout(10000);
-    int code = streamHttp.GET();
-    if (code != 200) {
-        Serial.printf("SpoolmanManager: vendor list HTTP %d\n", code);
-        streamHttp.end();
-        return -2;
+    if (id == spoolman_parse::kFailed) {
+        Serial.printf("SpoolmanManager: vendor lookup failed (HTTP %d)\n", code);
     }
-
-    HttpClientStream stm(*streamHttp.getStreamPtr());
-    json_reader reader(stm);
-
-    int foundId = -1;
-    bool sawAnyNode = false;
-    bool parseError = false;
-    bool docComplete = false;  // saw the outer array close — reader stops silently on malformed JSON
-    bool inElement = false;
-    int nestLevel = 0;
-    int curId = -1;
-    char curName[64];
-    curName[0] = '\0';
-
-    while (reader.read()) {
-        sawAnyNode = true;
-        json_node_type nt = reader.node_type();
-        if (nt == json_node_type::error) { parseError = true; break; }
-
-        if (!inElement) {
-            if (nt == json_node_type::object) {
-                inElement = true;
-                nestLevel = 0;
-                curId = -1;
-                curName[0] = '\0';
-            } else if (nt == json_node_type::end_array) {
-                docComplete = true;
-            }
-            continue;
-        }
-
-        if (nt == json_node_type::object || nt == json_node_type::array) {
-            nestLevel++;
-            continue;
-        }
-        if (nt == json_node_type::end_object || nt == json_node_type::end_array) {
-            if (nestLevel > 0) { nestLevel--; continue; }
-            if (curId >= 0 && curName[0] != '\0' &&
-                strcasecmp(curName, targetName) == 0) {
-                foundId = curId;
-                if (outName != nullptr && outNameSize > 0) {
-                    strncpy(outName, curName, outNameSize - 1);
-                    outName[outNameSize - 1] = '\0';
-                }
-                break;
-            }
-            inElement = false;
-            continue;
-        }
-
-        if (nt == json_node_type::field && nestLevel == 0) {
-            char fieldName[16];
-            const char* fv = reader.value();
-            strncpy(fieldName, fv ? fv : "", sizeof(fieldName) - 1);
-            fieldName[sizeof(fieldName) - 1] = '\0';
-            if (!reader.read()) break;
-            json_node_type vt = reader.node_type();
-            if (vt == json_node_type::error) { parseError = true; break; }
-            if (vt == json_node_type::object || vt == json_node_type::array) {
-                nestLevel++;
-                continue;
-            }
-            if (strcmp(fieldName, "id") == 0) {
-                readIntValue(reader, curId);
-            } else if (strcmp(fieldName, "name") == 0) {
-                readStringValue(reader, curName, sizeof(curName));
-            }
-        }
-    }
-    bool truncated = (reader.error() != json_error::none);
-    streamHttp.end();
-
-    if (parseError || !sawAnyNode || (foundId < 0 && (truncated || !docComplete))) {
-        Serial.println("SpoolmanManager: vendor lookup parse/transport failure");
-        return -2;
-    }
-    return foundId;
+    return id;
 }
 
 // --- File-local Spoolman API helpers ---
@@ -601,154 +272,33 @@ static int findOrCreateVendor(const char* name) {
     return -1;
 }
 
-// Find the first array item whose "material" field exactly matches the target.
-// Client-side match: Spoolman's ?material= filter does substring matching (ABS matches PC-ABS).
-// Match on material + color + name. Name includes variant (e.g. "PLA Silk" vs "PLA").
-// Filaments with no name are treated as matching bare material.
-// Streaming filament search over /api/v1/filament (per-vendor when vendorId > 0,
-// unfiltered otherwise). Pull-parses the HTTP stream with constant memory —
-// replaces an 8KB DOM plus a String holding the entire response body.
-// Single pass captures both tiers of the #218 dedup: exact (material+color+name)
-// wins, else first material+color match. Nested objects (vendor, extra) are
-// skipped by depth guard; field order within an element doesn't matter.
+// Filament for a tag over /api/v1/filament (per vendor when vendorId > 0,
+// unfiltered otherwise), streamed with constant memory. Exact
+// material + color + name wins, else the first material + color match (#218
+// dedup); see spoolman_parse::findFilamentId for the rules. Spoolman's
+// ?material= filter does substring matching (#92), so matching is client-side.
 // Returns id >= 0 match, -1 not found, -2 transport/parse failure — callers
 // must NOT create on -2 or transient errors mint duplicate filaments.
 static int streamFindFilament(int vendorId, const char* targetMaterial,
                               const char* targetColorHex, const char* targetName) {
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
-    char url[256];
+    char path[64];
     if (vendorId > 0) {
-        snprintf(url, sizeof(url), "%s/api/v1/filament?vendor_id=%d", baseUrl, vendorId);
+        snprintf(path, sizeof(path), "/api/v1/filament?vendor_id=%d", vendorId);
     } else {
-        snprintf(url, sizeof(url), "%s/api/v1/filament", baseUrl);
+        snprintf(path, sizeof(path), "/api/v1/filament");
     }
 
-    WiFiClient streamClient;
-    HTTPClient streamHttp;
-    streamHttp.useHTTP10(true);
-    streamHttp.begin(streamClient, url);
-    streamHttp.setTimeout(10000);
-    if (streamHttp.GET() != 200) {
-        streamHttp.end();
-        return -2;
+    auto& http = SpoolmanHttp::instance();
+    int code = http.openStream(path);
+    int id = (code == 200)
+        ? spoolman_parse::findFilamentId(http.body(), targetMaterial, targetColorHex, targetName)
+        : spoolman_parse::kFailed;
+    http.closeStream();
+
+    if (id == spoolman_parse::kFailed) {
+        Serial.printf("SpoolmanManager: streamFindFilament failed (HTTP %d)\n", code);
     }
-
-    HttpClientStream stm(*streamHttp.getStreamPtr());
-    json_reader reader(stm);
-
-    // Empty target color = wildcard (enrichment pages may omit color)
-    const bool colorWildcard = (targetColorHex[0] == '\0');
-
-    int exactId = -1;
-    int looseId = -1;  // first material+color match regardless of name
-    bool sawAnyNode = false;
-    bool parseError = false;
-    bool docComplete = false;  // saw the outer array close — reader stops silently on malformed JSON
-    bool inElement = false;
-    int nestLevel = 0;  // containers nested INSIDE the current element (vendor, extra, ...)
-    int curId = -1;
-    char curMaterial[32], curColor[16], curName[64];
-    curMaterial[0] = curColor[0] = curName[0] = '\0';
-
-    // Nesting is tracked with an explicit counter instead of reader.depth()
-    // comparisons — end_object depth semantics are an implementation detail we
-    // refuse to depend on (a nested end_object must not close the element).
-    while (reader.read()) {
-        sawAnyNode = true;
-        json_node_type nt = reader.node_type();
-        if (nt == json_node_type::error) { parseError = true; break; }
-
-        if (!inElement) {
-            if (nt == json_node_type::object) {
-                inElement = true;
-                nestLevel = 0;
-                curId = -1;
-                curMaterial[0] = curColor[0] = curName[0] = '\0';
-            } else if (nt == json_node_type::end_array) {
-                docComplete = true;
-            }
-            continue;
-        }
-
-        if (nt == json_node_type::object || nt == json_node_type::array) {
-            nestLevel++;
-            continue;
-        }
-        if (nt == json_node_type::end_object || nt == json_node_type::end_array) {
-            if (nestLevel > 0) { nestLevel--; continue; }
-            // The element's own closing brace — evaluate against both tiers
-            const char* color = curColor;
-            if (color[0] == '#') color++;
-            bool sameMaterial = (curMaterial[0] != '\0') &&
-                                (strcasecmp(curMaterial, targetMaterial) == 0);
-            // RGB-only compare — Spoolman color_hex may carry an alpha suffix
-            bool sameColor = colorWildcard ||
-                             ((strlen(color) >= 6) &&
-                              (strncasecmp(color, targetColorHex, 6) == 0));
-            if (sameMaterial && sameColor && curId >= 0) {
-                if (looseId < 0) looseId = curId;
-                bool exact;
-                if (targetName[0] != '\0') {
-                    const char* nameToCheck = (curName[0] != '\0') ? curName : curMaterial;
-                    exact = (strcasecmp(nameToCheck, targetName) == 0);
-                } else {
-                    exact = (curName[0] == '\0') || (strcasecmp(curName, curMaterial) == 0);
-                }
-                if (exact) {
-                    exactId = curId;
-                    break;  // best possible match — stop streaming
-                }
-            }
-            inElement = false;
-            continue;
-        }
-
-        // Top-level fields of the element only (nestLevel 0); fields inside
-        // vendor/extra arrive with nestLevel > 0 and are ignored
-        if (nt == json_node_type::field && nestLevel == 0) {
-            char fieldName[16];
-            const char* fv = reader.value();
-            strncpy(fieldName, fv ? fv : "", sizeof(fieldName) - 1);
-            fieldName[sizeof(fieldName) - 1] = '\0';
-            if (!reader.read()) break;
-            json_node_type vt = reader.node_type();
-            if (vt == json_node_type::error) { parseError = true; break; }
-            if (vt == json_node_type::object || vt == json_node_type::array) {
-                // Field value is a container (vendor, extra) — count it so its
-                // closing brace decrements instead of ending the element
-                nestLevel++;
-                continue;
-            }
-            if (strcmp(fieldName, "id") == 0) {
-                readIntValue(reader, curId);
-            } else if (strcmp(fieldName, "material") == 0) {
-                readStringValue(reader, curMaterial, sizeof(curMaterial));
-            } else if (strcmp(fieldName, "color_hex") == 0) {
-                readStringValue(reader, curColor, sizeof(curColor));
-            } else if (strcmp(fieldName, "name") == 0) {
-                readStringValue(reader, curName, sizeof(curName));
-            }
-        }
-    }
-    bool truncated = (reader.error() != json_error::none);
-    streamHttp.end();
-
-    // Parse errors and truncated streams must not read as "not found" — the
-    // consumers create on not-found, and creating on a failed lookup mints
-    // duplicates (#218 family)
-    if (parseError || (!sawAnyNode) || (exactId < 0 && (truncated || !docComplete))) {
-        Serial.println("SpoolmanManager: streamFindFilament parse/transport failure");
-        return -2;
-    }
-
-    if (exactId >= 0) return exactId;
-    if (looseId >= 0) {
-        // User-named filaments ("Ship PLA Red") are the same physical filament;
-        // name is display-only (#218)
-        Serial.printf("SpoolmanManager: Name mismatch, matched filament id=%d by material+color\n", looseId);
-        return looseId;
-    }
-    return -1;
+    return id;
 }
 
 static int16_t avgTemp(int16_t minT, int16_t maxT) {
@@ -977,67 +527,36 @@ static int createSpool(int filamentId, const SpoolmanSyncRequest& req) {
 // Blank nfc_id on every active spool other than keepSpoolId. Re-linking a tag
 // used to leave the UID on the old spool forever, so global search, enrichment,
 // and the cache could each resolve a different "owner" for the same tag (#218).
+// The PATCHes wait until the list has been read to the end: one connection,
+// and a cut-off list is not a complete picture.
 static void clearNfcIdFromOtherSpools(const char* uuid, int keepSpoolId) {
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
-    char url[256];
-    snprintf(url, sizeof(url), "%s/api/v1/spool", baseUrl);
-
-    WiFiClient streamClient;
-    HTTPClient streamHttp;
-    streamHttp.useHTTP10(true);
-    streamHttp.begin(streamClient, url);
-    streamHttp.setTimeout(10000);
-    if (streamHttp.GET() != 200) {
-        streamHttp.end();
-        return;
-    }
-
-    // Pull the FULL extra map, not just nfc_id — Spoolman PATCH replaces the
-    // whole extra object, so clearing nfc_id must carry the other extras along
-    // (tag_format, middleware fields) or they get wiped
-    JsonDocument filter;
-    filter[0]["id"] = true;
-    filter[0]["archived"] = true;
-    filter[0]["extra"] = true;
-
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, *streamHttp.getStreamPtr(),
-                                                DeserializationOption::Filter(filter));
-    streamHttp.end();
-    if (err) return;
-
-    char quotedUuid[130];
-    snprintf(quotedUuid, sizeof(quotedUuid), "\"%s\"", uuid);
-
-    size_t cleared = 0;
-    for (JsonObject spool : doc.as<JsonArray>()) {
-        if (cleared >= 8) break;  // safety bound; legacy messes get cleaned over multiple links
-        if (spool["archived"] | false) continue;
-        int id = spool["id"] | -1;
-        if (id < 0 || id == keepSpoolId) continue;
-        const char* nfcId = spool["extra"]["nfc_id"] | "";
-        if (strcasecmp(nfcId, uuid) != 0 && strcasecmp(nfcId, quotedUuid) != 0) continue;
-
-        JsonDocument patchDoc;
-        JsonObject patchExtra = patchDoc["extra"].to<JsonObject>();
-        for (JsonPair kv : spool["extra"].as<JsonObject>()) {
-            patchExtra[kv.key()] = kv.value();
-        }
-        patchExtra["nfc_id"] = "\"\"";
-        patchExtra["nfc_link"] = "\"\"";  // unstamp: the durable link moved with the tag
-        if (patchDoc.overflowed()) {
-            Serial.printf("SpoolmanManager: Spool %d extras too large to merge — skipping nfc_id clear\n", id);
-            continue;
-        }
-
+    constexpr size_t kMaxClears = 8;  // safety bound; legacy messes get cleaned over multiple links
+    struct StalePatch {
+        int id;
         String body;
-        serializeJson(patchDoc, body);
+    };
+    StalePatch patches[kMaxClears];
+    size_t count = 0;
+
+    auto& http = SpoolmanHttp::instance();
+    bool complete = false;
+    if (http.openStream("/api/v1/spool") == 200) {
+        complete = spoolman_parse::forEachStaleNfcSpool(
+            http.body(), uuid, keepSpoolId, kMaxClears, [&](int id, const JsonDocument& patch) {
+                patches[count].id = id;
+                serializeJson(patch, patches[count].body);
+                count++;
+            });
+    }
+    http.closeStream();
+    if (!complete) return;
+
+    for (size_t i = 0; i < count; i++) {
         char path[64];
-        snprintf(path, sizeof(path), "/api/v1/spool/%d", id);
+        snprintf(path, sizeof(path), "/api/v1/spool/%d", patches[i].id);
         String resp;
-        int code = httpPatch(path, body.c_str(), resp);
-        Serial.printf("SpoolmanManager: Cleared stale nfc_id from spool %d (HTTP %d)\n", id, code);
-        cleared++;
+        int code = httpPatch(path, patches[i].body.c_str(), resp);
+        Serial.printf("SpoolmanManager: Cleared stale nfc_id from spool %d (HTTP %d)\n", patches[i].id, code);
     }
 }
 
@@ -1667,151 +1186,32 @@ bool SpoolmanManager::spoolCacheEnsureAllocated() {
     return spoolCacheMutex_ != nullptr;
 }
 
-// Pull-parse /api/v1/spool?archived=false into spoolCache_ in place, same
-// reader setup and docComplete guard as streamFindSpoolByNfcId: a malformed
-// stream that stops the reader silently must never validate the cache.
-// Caller holds httpMutex_ and cacheMutex_. Returns false with the cache left
-// invalid on any transport/parse failure; true with count + freshness set.
+// Stream /api/v1/spool?archived=false into spoolCache_ in place. A cut-off or
+// malformed list must never validate the cache. Caller holds httpMutex_ and
+// cacheMutex_. Returns false with the cache left invalid on any
+// transport/parse failure; true with the count set.
 bool SpoolmanManager::parseSpoolCacheStream() {
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
-    char url[256];
-    snprintf(url, sizeof(url), "%s/api/v1/spool?archived=false", baseUrl);
-
-    WiFiClient streamClient;
-    HTTPClient streamHttp;
-    streamHttp.useHTTP10(true);
-    streamHttp.begin(streamClient, url);
-    streamHttp.setTimeout(10000);
-    int code = streamHttp.GET();
+    auto& http = SpoolmanHttp::instance();
+    int code = http.openStream("/api/v1/spool?archived=false");
     if (code != 200) {
+        http.closeStream();
         Serial.printf("SpoolmanManager: spool cache refresh HTTP %d\n", code);
-        streamHttp.end();
         return false;
     }
-
-    HttpClientStream stm(*streamHttp.getStreamPtr());
-    json_reader reader(stm);
-
     size_t count = 0;
-    bool sawAnyNode = false;
-    bool parseError = false;
-    bool overCap = false;
-    bool docComplete = false;  // saw the outer array close — reader stops silently on malformed JSON
-    bool inElement = false;
-    int nestLevel = 0;         // containers nested INSIDE the current element
-    bool inFilament = false;   // element's top-level "filament" object
-    bool inVendor = false;     // filament's nested "vendor" object
-    CachedSpool cur;
-    memset(&cur, 0, sizeof(cur));
+    spoolman_parse::CacheParse result =
+        spoolman_parse::parseSpoolCache(http.body(), spoolCache_, SPOOL_CACHE_CAP, count);
+    http.closeStream();
 
-    while (!overCap && reader.read()) {
-        sawAnyNode = true;
-        json_node_type nt = reader.node_type();
-        if (nt == json_node_type::error) { parseError = true; break; }
-
-        if (!inElement) {
-            if (nt == json_node_type::object) {
-                inElement = true;
-                nestLevel = 0;
-                inFilament = false;
-                inVendor = false;
-                memset(&cur, 0, sizeof(cur));
-            } else if (nt == json_node_type::end_array) {
-                docComplete = true;
-            }
-            continue;
-        }
-
-        if (nt == json_node_type::object || nt == json_node_type::array) {
-            nestLevel++;
-            continue;
-        }
-        if (nt == json_node_type::end_object || nt == json_node_type::end_array) {
-            if (nestLevel > 0) {
-                nestLevel--;
-                if (nestLevel == 1) inVendor = false;
-                else if (nestLevel == 0) inFilament = false;
-                continue;
-            }
-            // Element complete — commit, or refuse the cache at >150 spools
-            if (count >= SPOOL_CACHE_CAP) {
-                overCap = true;
-                break;
-            }
-            spoolCache_[count++] = cur;
-            inElement = false;
-            continue;
-        }
-
-        if (nt == json_node_type::field) {
-            char fieldName[26];
-            const char* fv = reader.value();
-            strncpy(fieldName, fv ? fv : "", sizeof(fieldName) - 1);
-            fieldName[sizeof(fieldName) - 1] = '\0';
-            bool topLevelField = (nestLevel == 0);
-            bool fieldInFilament = (nestLevel == 1) && inFilament;
-            bool fieldInVendor = (nestLevel == 2) && inVendor;
-            if (!reader.read()) break;
-            json_node_type vt = reader.node_type();
-            if (vt == json_node_type::error) { parseError = true; break; }
-            if (vt == json_node_type::object || vt == json_node_type::array) {
-                if (topLevelField && vt == json_node_type::object &&
-                    strcmp(fieldName, "filament") == 0) {
-                    inFilament = true;
-                } else if (fieldInFilament && vt == json_node_type::object &&
-                           strcmp(fieldName, "vendor") == 0) {
-                    inVendor = true;
-                }
-                nestLevel++;
-                continue;
-            }
-            if (topLevelField) {
-                if (strcmp(fieldName, "id") == 0) {
-                    int v;
-                    if (readIntValue(reader, v)) cur.id = v;
-                } else if (strcmp(fieldName, "remaining_weight") == 0) {
-                    readFloatValue(reader, cur.remaining_g);
-                }
-            } else if (fieldInVendor) {
-                if (strcmp(fieldName, "name") == 0) {
-                    readStringValue(reader, cur.vendor, sizeof(cur.vendor));
-                }
-            } else if (fieldInFilament) {
-                if (strcmp(fieldName, "name") == 0) {
-                    readStringValue(reader, cur.name, sizeof(cur.name));
-                } else if (strcmp(fieldName, "material") == 0) {
-                    readStringValue(reader, cur.material, sizeof(cur.material));
-                } else if (strcmp(fieldName, "color_hex") == 0) {
-                    readStringValue(reader, cur.color_hex, sizeof(cur.color_hex));
-                } else if (strcmp(fieldName, "weight") == 0) {
-                    readFloatValue(reader, cur.initial_g);
-                } else if (strcmp(fieldName, "density") == 0) {
-                    readFloatValue(reader, cur.density);
-                } else if (strcmp(fieldName, "diameter") == 0) {
-                    readFloatValue(reader, cur.diameter);
-                } else if (strcmp(fieldName, "settings_extruder_temp") == 0) {
-                    int v;
-                    if (readIntValue(reader, v)) cur.extruder_temp = (uint16_t)v;
-                } else if (strcmp(fieldName, "settings_bed_temp") == 0) {
-                    int v;
-                    if (readIntValue(reader, v)) cur.bed_temp = (uint16_t)v;
-                }
-            }
-        }
-    }
-    bool truncated = (reader.error() != json_error::none);
-    streamHttp.end();
-
-    if (overCap) {
+    if (result == spoolman_parse::CacheParse::OverCap) {
         Serial.println("SpoolmanManager: >150 spools — picker cache disabled, serving live");
         spoolCacheOverCap_ = true;
         return false;
     }
-    if (parseError || !sawAnyNode || truncated || !docComplete) {
+    if (result == spoolman_parse::CacheParse::Failed) {
         Serial.println("SpoolmanManager: spool cache parse/transport failure — cache stays cold");
         return false;
     }
-
     spoolCacheCount_ = count;
     return true;
 }

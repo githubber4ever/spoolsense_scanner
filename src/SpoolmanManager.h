@@ -188,9 +188,9 @@ private:
     SemaphoreHandle_t cacheMutex_ = nullptr;
 
     static constexpr size_t QUEUE_SIZE = 4;
-    // 10240: the streaming matchers put a ~1.1KB json_reader in the sync call
-    // tree — measured HWM floor dropped to 1232 free of 8192 on bench (phase 2
-    // slice 3). Prior history: canary panic at 6144, ~1.7KB floor at 8192.
+    // 10240: sized for the json_reader matchers (HWM floor 1232 free of 8192
+    // on bench, phase 2 slice 3); kept for the TLS handshake an https Spoolman
+    // now runs on this task. Re-measure the HWM before shrinking.
     static constexpr size_t TASK_STACK_SIZE = 10240;
     static constexpr UBaseType_t TASK_PRIORITY = 1;
     static constexpr TickType_t HTTP_MUTEX_TIMEOUT = pdMS_TO_TICKS(10000);

@@ -4,8 +4,6 @@
 #ifndef NATIVE_TEST
 #include <WebServer.h>
 #include <ArduinoJson.h>
-#include <HTTPClient.h>
-#include <WiFiClient.h>
 #endif
 
 #include "NFCTypes.h"
@@ -162,20 +160,16 @@ private:
     void serializeOpenPrintTagStatus(JsonDocument& doc, const CurrentSpoolState& state);
     void serializeEnrichment(JsonDocument& doc);
 
-    // Enrichment save helpers — each step of the Spoolman save pipeline
-    int enrichFindOrCreateVendor(WiFiClient& client, HTTPClient& http, const char* baseUrl,
-                                  const char* manufacturer, int confirmedId);
-    int enrichFindOrCreateFilament(WiFiClient& client, HTTPClient& http, const char* baseUrl,
-                                    const char* material, const char* colorHex, int vendorId,
-                                    float density, float diameter, int bedTemp, int nozzleTemp, int confirmedId);
-    int enrichFindSpoolByUid(WiFiClient& client, HTTPClient& http, const char* baseUrl,
-                              const char* uid, float& outInitialWeight, String& outExtraJson,
-                              String& outFilamentMaterial, String& outFilamentColor);
-    bool enrichUpdateSpool(WiFiClient& client, HTTPClient& http, const char* baseUrl,
-                            int spoolId, int filamentId, float remainingG, float existingInitialWeight,
-                            const char* existingExtraJson, const char* tagFormat);
-    int enrichCreateSpool(WiFiClient& client, HTTPClient& http, const char* baseUrl,
-                           int filamentId, float remainingG, const char* quotedUid, const char* tagFormat);
+    // Enrichment save helpers — each step of the Spoolman save pipeline, over
+    // the shared Spoolman connection (caller holds g_httpMutex)
+    int enrichFindOrCreateVendor(const char* manufacturer, int confirmedId);
+    int enrichFindOrCreateFilament(const char* material, const char* colorHex, int vendorId,
+                                   float density, float diameter, int bedTemp, int nozzleTemp, int confirmedId);
+    int enrichFindSpoolByUid(const char* uid, float& outInitialWeight, String& outExtraJson,
+                             String& outFilamentMaterial, String& outFilamentColor);
+    bool enrichUpdateSpool(int spoolId, int filamentId, float remainingG, float existingInitialWeight,
+                           const char* existingExtraJson, const char* tagFormat);
+    int enrichCreateSpool(int filamentId, float remainingG, const char* quotedUid, const char* tagFormat);
 
     void sendError(int code, const char* msg);
 #endif

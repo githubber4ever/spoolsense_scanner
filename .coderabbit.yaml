@@ -49,8 +49,7 @@ reviews:
         overflow, endianness, NDEF/CBOR bounds, and round-trip preservation.
         Keep format parsing separate from task orchestration. Cover boundary
         cases in test/native. PN5180 driver changes require SPI/session review
-        and hardware evidence. Leave vendored htcw libraries alone unless the
-        change explicitly updates them with compatibility evidence.
+        and hardware evidence.
     - path: "src/*HTML.h"
       instructions: |
         Keep pages in PROGMEM and edit readable sources, not src/gen output.

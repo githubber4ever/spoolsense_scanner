@@ -100,8 +100,9 @@ stack is not automatically safer than a bounded heap allocation.
 `StaticJsonDocument` and `DynamicJsonDocument` classes are deprecated.
 The v7 document grows on the heap, so keep payloads bounded and check errors.
 See the [ArduinoJson migration guide](https://arduinojson.org/v7/how-to/upgrade-from-v6/).
-Preserve streaming Spoolman parsing rather than buffering entire spool lists.
-The `lib/htcw_*` libraries are vendored dependencies of that streaming path.
+Preserve streaming Spoolman parsing rather than buffering entire spool lists:
+`src/SpoolmanResponseParsers.h` reads one array element at a time with
+ArduinoJson, over the decoded body from `src/HttpBodyReader.h`.
 
 `scripts/check_flash_budget.py` compares `firmware.bin` with the environment's
 `app0` partition and fails above 97 percent by default. CI runs this for every

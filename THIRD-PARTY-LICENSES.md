@@ -44,5 +44,4 @@ Each release is built from the tagged commit of the same version.
 | base64 | MIT |
 | Adafruit PN532 | BSD |
 | LovyanGFX | MIT and BSD-2-Clause |
-| htcw_json, htcw_io, htcw_bits (vendored in `lib/`) | MIT |
 | LiquidCrystal_I2C | No license stated by its author |

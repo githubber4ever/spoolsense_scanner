@@ -8,6 +8,7 @@
 #include "ApplicationManager.h"
 #include "NFCManager.h"
 #include "SpoolmanManager.h"
+#include "SpoolmanHttp.h"
 #include "DeductionManager.h"
 #include "HomeAssistantManager.h"
 #include "MemoryDiagnostics.h"
@@ -514,6 +515,13 @@ void loop() {
 
   // Fallback: retry NTP sync if boot-time attempt failed (non-blocking 30s interval)
   retryNTP();
+
+  // Close the kept-alive Spoolman connection after a quiet spell, so an idle
+  // TLS session does not hold heap. Skip the tick if a request is running.
+  if (g_httpMutex && xSemaphoreTake(g_httpMutex, 0) == pdTRUE) {
+    SpoolmanHttp::instance().reapIdle();
+    xSemaphoreGive(g_httpMutex);
+  }
 
   // Heap + per-task stack high-water-mark baseline (60s interval, phase 1 memory work)
   MemoryDiagnostics::reportSelf(MemoryDiagnostics::Task::Loop);

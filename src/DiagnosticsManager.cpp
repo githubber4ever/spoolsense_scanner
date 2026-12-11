@@ -16,6 +16,7 @@
 #include "LogBuffer.h"
 #include "TaskUtils.h"
 #include "WebServerManager.h"
+#include "SpoolmanHttp.h"
 
 // Serializes all outbound HTTP/TLS (created in main.cpp, shared with the web +
 // Spoolman + printer tasks). The network reachability checks below take it so a
@@ -389,17 +390,12 @@ void DiagnosticsManager::checkSpoolman() {
                   "A Spoolman sync or printer poll held the connection; re-run the self-test.");
         return;
     }
-    HTTPClient http;
-    char infoUrl[160];
-    snprintf(infoUrl, sizeof(infoUrl), "%s/api/v1/info", cfg.spoolman_url);
-    http.begin(infoUrl);
-    http.setTimeout(3000);
     uint32_t t0 = millis();
-    int code = http.GET();
+    String body;
+    int code = SpoolmanHttp::instance().get("/api/v1/info", body, 3000);
     uint32_t dt = millis() - t0;
     char version[24] = {0};
     if (code == 200) {
-        String body = http.getString();
         JsonDocument info;
         // ArduinoJson 7's migration guide directly recommends is<JsonVariant>()
         // when replacing containsKey() while preserving presence-only semantics.
@@ -407,7 +403,6 @@ void DiagnosticsManager::checkSpoolman() {
             snprintf(version, sizeof(version), "%s", info["version"].as<const char*>());
         }
     }
-    http.end();
     if (held) xSemaphoreGive(g_httpMutex);
 
     char summary[96];

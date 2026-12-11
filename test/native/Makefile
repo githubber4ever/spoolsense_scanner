@@ -13,7 +13,7 @@ ARDUINOJSON_VERSION = 7.4.3
 ARDUINOJSON_SHA256 = ab5fbb8268b846b5f4bc5a5fee11bb2c96f7b8b846f5bef6540afb6a9cc76a5b
 ARDUINOJSON_H = .deps/ArduinoJson.h
 JSON_CXXFLAGS = -I.deps
-JSON_TESTS = test_ha_command_payload
+JSON_TESTS = test_spoolman_parsers test_ha_command_payload test_http_body_reader
 
 PYTHON ?= python3
 FWB_SRCS = test_firmware_build.cpp ../../src/FirmwareBuildInfo.cpp
@@ -95,10 +95,20 @@ $(ARDUINOJSON_H):
 	echo "$(ARDUINOJSON_SHA256)  $@.tmp" | (sha256sum -c - 2>/dev/null || shasum -a 256 -c -)
 	mv $@.tmp $@
 
+PARSER_DEPS = test_spoolman_parsers.cpp test_helpers.h ../../src/SpoolmanResponseParsers.h ../../src/SpoolCacheJson.h $(ARDUINOJSON_H)
+
+test_spoolman_parsers: $(PARSER_DEPS)
+	$(CXX) $(CXXFLAGS) $(JSON_CXXFLAGS) -o $@ test_spoolman_parsers.cpp
+
 HA_DEPS = test_ha_command_payload.cpp test_helpers.h ../../src/HACommandPayload.h $(ARDUINOJSON_H)
 
 test_ha_command_payload: $(HA_DEPS)
 	$(CXX) $(CXXFLAGS) $(JSON_CXXFLAGS) -o $@ test_ha_command_payload.cpp
+
+BODY_DEPS = test_http_body_reader.cpp test_helpers.h ../../src/HttpBodyReader.h ../../src/HttpTransport.h ../../src/SpoolmanResponseParsers.h $(ARDUINOJSON_H)
+
+test_http_body_reader: $(BODY_DEPS)
+	$(CXX) $(CXXFLAGS) $(JSON_CXXFLAGS) -o $@ test_http_body_reader.cpp
 
 test_firmware_build: $(FWB_DEPS)
 	$(CXX) $(CXXFLAGS) -DEXPECT_BOARD=\"esp32dev\" -o $@ $(FWB_SRCS)
@@ -174,8 +184,14 @@ test: test_deduction_tracker test_deduction_manager_compile test_raw_write_sidec
 	@echo "=== Running OTA download flow tests ==="
 	@./test_ota_download_flow
 	@echo ""
+	@echo "=== Running Spoolman parser tests ==="
+	@./test_spoolman_parsers
+	@echo ""
 	@echo "=== Running HA command payload tests ==="
 	@./test_ha_command_payload
+	@echo ""
+	@echo "=== Running HTTP body reader tests ==="
+	@./test_http_body_reader
 	@echo ""
 	@echo "=== Running firmware build info tests ==="
 	@./test_firmware_build

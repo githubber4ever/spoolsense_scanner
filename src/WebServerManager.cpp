@@ -24,6 +24,7 @@
 #include "LogBuffer.h"
 #include "FirmwareBuildInfo.h"
 #include "ConfigurationManager.h"
+#include "SpoolmanHttp.h"
 #include "NFCManager.h"
 #include "U1Manager.h"
 #include "DiagnosticsManager.h"
@@ -483,9 +484,7 @@ void WebServerManager::handleApiRegisterUid() {
         return;
     }
 
-    WiFiClient client;
-    HTTPClient http;
-    char url[256];
+    SpoolmanHttp& spoolman = SpoolmanHttp::instance();
     String response;
     int code;
 
@@ -505,22 +504,17 @@ void WebServerManager::handleApiRegisterUid() {
         String vendorJson;
         serializeJson(vendorBody, vendorJson);
 
-        snprintf(url, sizeof(url), "%s/api/v1/vendor", baseUrl);
-        http.begin(client, url);
-        http.addHeader("Content-Type", "application/json");
-        code = http.POST(vendorJson);
+        code = spoolman.post("/api/v1/vendor", vendorJson.c_str(), response, 5000);
         if (code == 200 || code == 201) {
-            response = http.getString();
             JsonDocument vDoc;
             if (!deserializeJson(vDoc, response)) {
                 vendorId = vDoc["id"] | -1;
             }
         }
-        http.end();
     }
 
     // --- Step 2: Find or create filament (#134) ---
-    int filamentId = enrichFindOrCreateFilament(client, http, baseUrl, material, color,
+    int filamentId = enrichFindOrCreateFilament(material, color,
                                                  vendorId, density > 0 ? density : 1.24f,
                                                  diameter > 0 ? diameter : 1.75f,
                                                  bedTemp, extruderTemp, -1);
@@ -537,7 +531,7 @@ void WebServerManager::handleApiRegisterUid() {
 
     float existingInitialWeight = 0.0f;
     String linkExtraJson, linkFilMaterial, linkFilColor;
-    int spoolId = enrichFindSpoolByUid(client, http, baseUrl, uid, existingInitialWeight, linkExtraJson,
+    int spoolId = enrichFindSpoolByUid(uid, existingInitialWeight, linkExtraJson,
                                        linkFilMaterial, linkFilColor);
     if (spoolId == -2) {
         // Lookup failed (transport/parse) — creating here would duplicate an
@@ -551,7 +545,7 @@ void WebServerManager::handleApiRegisterUid() {
         // Spool exists — update it instead of creating a duplicate
         Serial.printf("register-uid: found existing spool %d, updating\n", spoolId);
         float effInitial = initialWeight > 0 ? initialWeight : existingInitialWeight;
-        if (!enrichUpdateSpool(client, http, baseUrl, spoolId, filamentId, remainingWeight, effInitial, "", "")) {
+        if (!enrichUpdateSpool(spoolId, filamentId, remainingWeight, effInitial, "", "")) {
             xSemaphoreGive(g_httpMutex);
             sendError(500, "Failed to update existing spool");
             return;
@@ -572,21 +566,14 @@ void WebServerManager::handleApiRegisterUid() {
         serializeJson(spoolBody, spoolJson);
         Serial.printf("register-uid: creating spool: %s\n", spoolJson.c_str());
 
-        snprintf(url, sizeof(url), "%s/api/v1/spool", baseUrl);
-        http.begin(client, url);
-        http.addHeader("Content-Type", "application/json");
-        code = http.POST(spoolJson);
+        code = spoolman.post("/api/v1/spool", spoolJson.c_str(), response, 5000);
         if (code != 200 && code != 201) {
-            response = http.getString();
-            http.end();
             Serial.printf("register-uid: spool creation failed HTTP %d: %s\n", code, response.c_str());
             String errMsg = "Failed to create spool (HTTP " + String(code) + "): " + response;
             xSemaphoreGive(g_httpMutex);
             _server.send(500, "application/json", "{\"error\":\"" + errMsg + "\"}");
             return;
         }
-        response = http.getString();
-        http.end();
 
         JsonDocument spoolDoc;
         if (!deserializeJson(spoolDoc, response)) {
@@ -650,45 +637,32 @@ void WebServerManager::handleApiSpoolmanSpools() {
         return;
     }
 
-    WiFiClient client;
-    HTTPClient http;
-    char url[256];
-    snprintf(url, sizeof(url), "%s/api/v1/spool?archived=false", baseUrl);
-    http.begin(client, url);
-    // HTTP/1.0 — the raw stream is relayed verbatim, so chunked framing from a
-    // reverse-proxied Spoolman would otherwise corrupt the JSON (c16bcfd rule)
-    http.useHTTP10(true);
-    http.setTimeout(5000);
-    int code = http.GET();
-
+    // Relay the decoded body: the body reader strips chunked framing, so a
+    // reverse-proxied Spoolman no longer needs the HTTP/1.0 workaround
+    SpoolmanHttp& spoolman = SpoolmanHttp::instance();
+    int code = spoolman.openStream("/api/v1/spool?archived=false", 5000);
     if (code == 200) {
-        // Stream the response directly — avoid buffering 25KB+ in heap
-        WiFiClient* stream = http.getStreamPtr();
-        int len = http.getSize();
-        _server.setContentLength(len > 0 ? len : CONTENT_LENGTH_UNKNOWN);
+        int len = spoolman.contentLength();
+        _server.setContentLength(len >= 0 ? (size_t)len : CONTENT_LENGTH_UNKNOWN);
         _server.send(200, "application/json", "");
-        uint8_t buf[512];
-        unsigned long lastData = millis();
-        while (stream->available() || stream->connected()) {
-            if (millis() - lastData > 10000) break;  // 10s timeout on stalled stream
-            int avail = stream->available();
-            if (avail > 0) {
-                lastData = millis();
-                int toRead = avail > (int)sizeof(buf) ? (int)sizeof(buf) : avail;
-                int bytesRead = stream->readBytes(buf, toRead);
-                if (bytesRead > 0) {
-                    _server.client().write(buf, bytesRead);
-                }
-            } else {
-                delay(1);
-            }
+        char buf[512];
+        size_t n;
+        while ((n = spoolman.body().readBytes(buf, sizeof(buf))) > 0) {
+            _server.sendContent(buf, n);
+        }
+        if (spoolman.body().atEnd()) {
+            if (len < 0) _server.sendContent("", 0);  // zero-length chunk ends chunked mode
+        } else {
+            // Leave the chunked reply unterminated so the browser sees an error
+            // rather than truncated JSON
+            Serial.println("WebServer: spool list relay cut off");
         }
     } else {
         char errMsg[64];
         snprintf(errMsg, sizeof(errMsg), "Spoolman returned HTTP %d", code);
         sendError(502, errMsg);
     }
-    http.end();
+    spoolman.closeStream();
     xSemaphoreGive(g_httpMutex);
 }
 
@@ -736,21 +710,15 @@ void WebServerManager::handleApiSpoolmanLink() {
         return;
     }
 
-    WiFiClient client;
-    HTTPClient http;
-    char url[256];
+    SpoolmanHttp& spoolman = SpoolmanHttp::instance();
+    char path[48];
     String response;
 
     // Set nfc_id on new spool FIRST — confirm it works before clearing old
     char body[128];
     snprintf(body, sizeof(body), "{\"extra\":{\"nfc_id\":\"\\\"%s\\\"\"}}", nfcId);
-    snprintf(url, sizeof(url), "%s/api/v1/spool/%d", baseUrl, newSpoolId);
-    http.begin(client, url);
-    http.setTimeout(5000);
-    http.addHeader("Content-Type", "application/json");
-    int code = http.PATCH(body);
-    response = http.getString();
-    http.end();
+    snprintf(path, sizeof(path), "/api/v1/spool/%d", newSpoolId);
+    int code = spoolman.patch(path, body, response, 5000);
 
     if (code != 200) {
         xSemaphoreGive(g_httpMutex);
@@ -764,12 +732,8 @@ void WebServerManager::handleApiSpoolmanLink() {
 
     // Clear old spool's nfc_id AFTER new spool confirmed
     if (oldSpoolId > 0 && oldSpoolId != newSpoolId) {
-        snprintf(url, sizeof(url), "%s/api/v1/spool/%d", baseUrl, oldSpoolId);
-        http.begin(client, url);
-        http.setTimeout(5000);
-        http.addHeader("Content-Type", "application/json");
-        int clearCode = http.PATCH("{\"extra\":{\"nfc_id\":\"\\\"\\\"\"}}");
-        http.end();
+        snprintf(path, sizeof(path), "/api/v1/spool/%d", oldSpoolId);
+        int clearCode = spoolman.patch(path, "{\"extra\":{\"nfc_id\":\"\\\"\\\"\"}}", response, 5000);
         Serial.printf("WebServerManager: Cleared nfc_id from spool %d (HTTP %d)\n", oldSpoolId, clearCode);
     }
 
@@ -978,25 +942,18 @@ void WebServerManager::handleApiDiagnostics() {
             spoolman["check_skipped"] = true;
         } else {
             // Quick reachability check — GET /api/v1/info
-            HTTPClient http;
-            char infoUrl[160];
-            snprintf(infoUrl, sizeof(infoUrl), "%s/api/v1/info", cfg.spoolman_url);
-            http.begin(infoUrl);
-            // Both timeouts: setTimeout is the read timeout, and the default
-            // 5s connect timeout would otherwise dominate the loop stall.
-            http.setConnectTimeout(2000);
-            http.setTimeout(3000);
-            int code = http.GET();
+            // Short timeout: connecting is capped by it too (plain http), so
+            // the loop stall stays small. https needs the TLS handshake floor.
+            String body;
+            int code = SpoolmanHttp::instance().get("/api/v1/info", body, 3000);
             spoolman["reachable"] = (code == 200);
             if (code == 200) {
                 // Extract version from response
-                String body = http.getString();
                 JsonDocument info;
                 if (!deserializeJson(info, body) && info["version"].is<JsonVariant>()) {
                     spoolman["version"] = info["version"].as<const char*>();
                 }
             }
-            http.end();
             if (held) xSemaphoreGive(g_httpMutex);
         }
     } else {
@@ -1365,6 +1322,9 @@ bool WebServerManager::runOtaDownload(WebServerManager* self) {
         }
         return false;
     }
+
+    // A kept-alive Spoolman TLS session holds ~40 KB the download needs
+    SpoolmanHttp::instance().close();
 
     // Stop display rendering and release any display buffers before the TLS
     // handshake (PSRAM boards free their persistent framebuffer; strip-
@@ -2351,8 +2311,6 @@ void WebServerManager::handleApiSpoolmanFindVendor() {
         return;
     }
 
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
-
     if (xSemaphoreTake(g_httpMutex, HTTP_MUTEX_TIMEOUT) != pdTRUE) {
         sendError(503, "Busy — try again");
         return;
@@ -2397,8 +2355,6 @@ void WebServerManager::handleApiSpoolmanFindFilament() {
         return;
     }
 
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
-
     if (xSemaphoreTake(g_httpMutex, HTTP_MUTEX_TIMEOUT) != pdTRUE) {
         sendError(503, "Busy — try again");
         return;
@@ -2424,15 +2380,10 @@ void WebServerManager::handleApiSpoolmanFindFilament() {
         return;
     }
 
-    WiFiClient client;
-    HTTPClient http;
-    char url[256];
-    snprintf(url, sizeof(url), "%s/api/v1/filament/%d", baseUrl, filamentId);
-    http.begin(client, url);
-    http.setTimeout(5000);
-    int code = http.GET();
-    String resp = (code == 200) ? http.getString() : String();
-    http.end();
+    char path[48];
+    snprintf(path, sizeof(path), "/api/v1/filament/%d", filamentId);
+    String resp;
+    int code = SpoolmanHttp::instance().get(path, resp, 5000);
     xSemaphoreGive(g_httpMutex);
 
     JsonDocument doc;
@@ -2456,15 +2407,13 @@ void WebServerManager::handleApiSpoolmanFindFilament() {
 
 // Search Spoolman for a vendor by name, create if not found.
 // confirmedId: -1 = search needed, -2 = user declined match, >0 = already confirmed
-int WebServerManager::enrichFindOrCreateVendor(WiFiClient& client, HTTPClient& http,
-                                                const char* baseUrl, const char* manufacturer, int confirmedId) {
+int WebServerManager::enrichFindOrCreateVendor(const char* manufacturer, int confirmedId) {
     // confirmedId >= 0: user confirmed an existing vendor. -2: user explicitly
     // declined the suggested match — skip the search and create fresh (#218).
     // -1: no confirmation dialog happened — search then create.
     if (confirmedId >= 0 || manufacturer[0] == '\0') return (confirmedId >= 0) ? confirmedId : -1;
     bool declinedMatch = (confirmedId == -2);
 
-    char url[256];
     int vendorId = -1;
     if (!declinedMatch) {
         vendorId = SpoolmanManager::getInstance().findVendorNoLock(manufacturer);
@@ -2476,40 +2425,32 @@ int WebServerManager::enrichFindOrCreateVendor(WiFiClient& client, HTTPClient& h
     vBody["name"] = manufacturer;
     String vJson;
     serializeJson(vBody, vJson);
-    snprintf(url, sizeof(url), "%s/api/v1/vendor", baseUrl);
-    http.begin(client, url);
-    http.setTimeout(5000);
-    http.addHeader("Content-Type", "application/json");
-    int code = http.POST(vJson);
+    String response;
+    int code = SpoolmanHttp::instance().post("/api/v1/vendor", vJson.c_str(), response, 5000);
     if (code == 200 || code == 201) {
-        String response = http.getString();
         JsonDocument vResp;
         if (!deserializeJson(vResp, response)) vendorId = vResp["id"] | -1;
     }
-    http.end();
     return vendorId;
 }
 
 // Search Spoolman filaments by vendor, match material+color client-side (#92).
 // Creates a new filament if no match found.
-int WebServerManager::enrichFindOrCreateFilament(WiFiClient& client, HTTPClient& http,
-                                                   const char* baseUrl, const char* material, const char* colorHex,
-                                                   int vendorId, float density, float diameter,
-                                                   int bedTemp, int nozzleTemp, int confirmedId) {
+int WebServerManager::enrichFindOrCreateFilament(const char* material, const char* colorHex,
+                                                 int vendorId, float density, float diameter,
+                                                 int bedTemp, int nozzleTemp, int confirmedId) {
     // confirmedId >= 0: user confirmed an existing filament. -2: user explicitly
     // declined the suggested match — skip the search and create fresh (#218).
     // -1: no confirmation dialog happened — search then create.
     if (confirmedId >= 0 || material[0] == '\0') return (confirmedId >= 0) ? confirmedId : -1;
     bool declinedMatch = (confirmedId == -2);
 
-    char url[256];
     int filamentId = -1;
 
-    // Streaming search — constant memory, replaces an 8KB DOM + full-body String
-    // (#92 client-side matching preserved). When the vendor is unknown, search
-    // unfiltered rather than skipping: blind-creating here made vendorless
-    // duplicates that ping-ponged with the sync path (#218). Caller holds
-    // g_httpMutex, which the NoLock search requires.
+    // Streaming search — constant memory (#92 client-side matching preserved).
+    // When the vendor is unknown, search unfiltered rather than skipping:
+    // blind-creating here made vendorless duplicates that ping-ponged with the
+    // sync path (#218). Caller holds g_httpMutex, which the NoLock search requires.
     if (!declinedMatch) {
         const char* colorCmp = colorHex;
         if (colorCmp[0] == '#') colorCmp++;
@@ -2535,25 +2476,19 @@ int WebServerManager::enrichFindOrCreateFilament(WiFiClient& client, HTTPClient&
     if (nozzleTemp > 0) fBody["settings_extruder_temp"] = nozzleTemp;
     String fJson;
     serializeJson(fBody, fJson);
-    snprintf(url, sizeof(url), "%s/api/v1/filament", baseUrl);
-    http.begin(client, url);
-    http.setTimeout(5000);
-    http.addHeader("Content-Type", "application/json");
-    int code = http.POST(fJson);
+    String response;
+    int code = SpoolmanHttp::instance().post("/api/v1/filament", fJson.c_str(), response, 5000);
     if (code == 200 || code == 201) {
-        String response = http.getString();
         JsonDocument fResp;
         if (!deserializeJson(fResp, response)) filamentId = fResp["id"] | -1;
     }
-    http.end();
     return filamentId;
 }
 
 // Fetch all spools and match nfc_id client-side — Spoolman's extra_field filter is unreliable
-int WebServerManager::enrichFindSpoolByUid(WiFiClient& client, HTTPClient& http,
-                                            const char* baseUrl, const char* uid, float& outInitialWeight,
-                                            String& outExtraJson, String& outFilamentMaterial,
-                                            String& outFilamentColor) {
+int WebServerManager::enrichFindSpoolByUid(const char* uid, float& outInitialWeight,
+                                           String& outExtraJson, String& outFilamentMaterial,
+                                           String& outFilamentColor) {
     outInitialWeight = 0.0f;
     outExtraJson = "";
     outFilamentMaterial = "";
@@ -2569,17 +2504,10 @@ int WebServerManager::enrichFindSpoolByUid(WiFiClient& client, HTTPClient& http,
     if (r.spoolId < 0) return -1;
     int spoolId = r.spoolId;
 
-    char url[256];
-    snprintf(url, sizeof(url), "%s/api/v1/spool/%d", baseUrl, spoolId);
-    http.begin(client, url);
-    http.setTimeout(5000);
-    int code = http.GET();
-    if (code != 200) {
-        http.end();
-        return -2;
-    }
-    String response = http.getString();
-    http.end();
+    char path[48];
+    snprintf(path, sizeof(path), "/api/v1/spool/%d", spoolId);
+    String response;
+    if (SpoolmanHttp::instance().get(path, response, 5000) != 200) return -2;
 
     JsonDocument sDoc;
     if (deserializeJson(sDoc, response)) return -2;
@@ -2597,10 +2525,9 @@ int WebServerManager::enrichFindSpoolByUid(WiFiClient& client, HTTPClient& http,
 }
 
 // PATCH existing spool — Spoolman uses used_weight (not remaining_weight) for weight tracking
-bool WebServerManager::enrichUpdateSpool(WiFiClient& client, HTTPClient& http, const char* baseUrl,
-                                           int spoolId, int filamentId, float remainingG, float existingInitialWeight,
-                                           const char* existingExtraJson, const char* tagFormat) {
-    char url[256];
+bool WebServerManager::enrichUpdateSpool(int spoolId, int filamentId, float remainingG,
+                                         float existingInitialWeight, const char* existingExtraJson,
+                                         const char* tagFormat) {
     JsonDocument patch;
     // filamentId < 0 means "leave the spool's filament alone" — the caller
     // determined the resolved filament is semantically the same (#218)
@@ -2639,19 +2566,15 @@ bool WebServerManager::enrichUpdateSpool(WiFiClient& client, HTTPClient& http, c
     }
     String pJson;
     serializeJson(patch, pJson);
-    snprintf(url, sizeof(url), "%s/api/v1/spool/%d", baseUrl, spoolId);
-    http.begin(client, url);
-    http.setTimeout(5000);
-    http.addHeader("Content-Type", "application/json");
-    int code = http.PATCH(pJson);
-    http.end();
+    char path[48];
+    snprintf(path, sizeof(path), "/api/v1/spool/%d", spoolId);
+    String response;
+    int code = SpoolmanHttp::instance().patch(path, pJson.c_str(), response, 5000);
     return (code >= 200 && code < 300);
 }
 
-int WebServerManager::enrichCreateSpool(WiFiClient& client, HTTPClient& http, const char* baseUrl,
-                                          int filamentId, float remainingG, const char* quotedUid,
-                                          const char* tagFormat) {
-    char url[256];
+int WebServerManager::enrichCreateSpool(int filamentId, float remainingG, const char* quotedUid,
+                                        const char* tagFormat) {
     JsonDocument sBody;
     sBody["filament_id"] = filamentId;
     float initialW = 1000.0f;
@@ -2670,18 +2593,13 @@ int WebServerManager::enrichCreateSpool(WiFiClient& client, HTTPClient& http, co
     }
     String sJson;
     serializeJson(sBody, sJson);
-    snprintf(url, sizeof(url), "%s/api/v1/spool", baseUrl);
-    http.begin(client, url);
-    http.setTimeout(5000);
-    http.addHeader("Content-Type", "application/json");
-    int code = http.POST(sJson);
+    String response;
+    int code = SpoolmanHttp::instance().post("/api/v1/spool", sJson.c_str(), response, 5000);
     int spoolId = -1;
     if (code == 200 || code == 201) {
-        String response = http.getString();
         JsonDocument sResp;
         if (!deserializeJson(sResp, response)) spoolId = sResp["id"] | -1;
     }
-    http.end();
     return spoolId;
 }
 
@@ -2733,22 +2651,18 @@ void WebServerManager::handleApiSpoolmanSaveEnrichment() {
         return;
     }
 
-    const char* baseUrl = ConfigurationManager::getInstance().getSpoolmanURL();
     if (xSemaphoreTake(g_httpMutex, HTTP_MUTEX_TIMEOUT) != pdTRUE) {
         sendError(503, "Busy — try again");
         return;
     }
 
-    WiFiClient client;
-    HTTPClient http;
-
-    int vendorId = enrichFindOrCreateVendor(client, http, baseUrl, manufacturer, confirmedVendorId);
+    int vendorId = enrichFindOrCreateVendor(manufacturer, confirmedVendorId);
     if (vendorId == -2) {
         xSemaphoreGive(g_httpMutex);
         _server.send(503, "application/json", "{\"error\":\"Spoolman lookup failed — try again\"}");
         return;
     }
-    int filamentId = enrichFindOrCreateFilament(client, http, baseUrl, material, colorHex,
+    int filamentId = enrichFindOrCreateFilament(material, colorHex,
                                                  vendorId, density, diameter, bedTemp, nozzleTemp, confirmedFilamentId);
     if (filamentId < 0) {
         xSemaphoreGive(g_httpMutex);
@@ -2760,7 +2674,7 @@ void WebServerManager::handleApiSpoolmanSaveEnrichment() {
     snprintf(quotedUid, sizeof(quotedUid), "\"%s\"", uid);
     float existingInitialWeight = 0.0f;
     String existingExtraJson, existingFilMaterial, existingFilColor;
-    int spoolId = enrichFindSpoolByUid(client, http, baseUrl, uid, existingInitialWeight, existingExtraJson,
+    int spoolId = enrichFindSpoolByUid(uid, existingInitialWeight, existingExtraJson,
                                        existingFilMaterial, existingFilColor);
     if (spoolId == -2) {
         // Lookup failed (transport/parse) — creating here would duplicate an
@@ -2788,14 +2702,14 @@ void WebServerManager::handleApiSpoolmanSaveEnrichment() {
                 patchFilamentId = -1;
             }
         }
-        if (!enrichUpdateSpool(client, http, baseUrl, spoolId, patchFilamentId, remainingG, existingInitialWeight,
+        if (!enrichUpdateSpool(spoolId, patchFilamentId, remainingG, existingInitialWeight,
                                existingExtraJson.c_str(), tagFormat)) {
             xSemaphoreGive(g_httpMutex);
             _server.send(500, "application/json", "{\"error\":\"spool update failed\"}");
             return;
         }
     } else {
-        spoolId = enrichCreateSpool(client, http, baseUrl, filamentId, remainingG, quotedUid, tagFormat);
+        spoolId = enrichCreateSpool(filamentId, remainingG, quotedUid, tagFormat);
     }
 
 #ifndef BOARD_NO_SPOOL_CACHE
